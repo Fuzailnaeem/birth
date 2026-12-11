@@ -2,9 +2,13 @@ import React, { useRef, useEffect, useState } from 'react';
 import characterImg from './assets/character.jpg'; // imported from src/assets
 
 // ---------- Settings ----------
-const BOOST = 1.5;
-const MIN_LUM = 0.035;
-const ONE_THRESHOLD = 0.32;
+// Brightness controls (tune these if the photo is still too dark / too washed out)
+const BOOST = 1.6; // overall colour multiplier
+const GAMMA = 0.6; // < 1 lifts dark areas (0.5 = brighter, 0.8 = subtler)
+const MIN_LUM = 0.015; // lower = more dark pixels are drawn
+const ONE_THRESHOLD = 0.2; // lower = more "1" characters
+const BG = '18,22,32'; // soft blue-grey background instead of pure black
+
 const SPRING = 0.05;
 const DAMPING = 0.82;
 const MOUSE_RADIUS = 80;
@@ -14,11 +18,45 @@ const MOVING_COLOR = '#b8ffe6';
 const FRAME_PAD = 12; // padding inside the glowing frame
 const MAX_CANVAS_W = 600;
 
+const lift = (v) => Math.min(255, Math.pow(v / 255, GAMMA) * 255 * BOOST) | 0;
+
 const BinaryPortrait = ({ onNext }) => {
   const canvasRef = useRef(null);
   const areaRef = useRef(null); // the space available for the portrait
   const [status, setStatus] = useState('loading'); // loading | drawing | done | error
   const [area, setArea] = useState(null); // { w, h } of the available space
+
+  // ---- Remove the default white page margin / border on mobile ----
+  useEffect(() => {
+    const html = document.documentElement;
+    const body = document.body;
+    const prev = {
+      htmlMargin: html.style.margin,
+      htmlBg: html.style.backgroundColor,
+      bodyMargin: body.style.margin,
+      bodyPadding: body.style.padding,
+      bodyBg: body.style.backgroundColor,
+    };
+    html.style.margin = '0';
+    html.style.backgroundColor = '#0a0d14';
+    body.style.margin = '0';
+    body.style.padding = '0';
+    body.style.backgroundColor = '#0a0d14';
+
+    // make sure the viewport covers the full screen (notch / safe areas)
+    let meta = document.querySelector('meta[name="viewport"]');
+    if (meta && !meta.content.includes('viewport-fit')) {
+      meta.content = `${meta.content}, viewport-fit=cover`;
+    }
+
+    return () => {
+      html.style.margin = prev.htmlMargin;
+      html.style.backgroundColor = prev.htmlBg;
+      body.style.margin = prev.bodyMargin;
+      body.style.padding = prev.bodyPadding;
+      body.style.backgroundColor = prev.bodyBg;
+    };
+  }, []);
 
   // ---- Measure the available space, and re-measure on resize / rotate ----
   useEffect(() => {
@@ -88,6 +126,10 @@ const BinaryPortrait = ({ onNext }) => {
       canvas.style.height = `${h}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
+      // paint the background once so the first frame isn't pure black
+      ctx.fillStyle = `rgb(${BG})`;
+      ctx.fillRect(0, 0, w, h);
+
       // 2. Pixel data
       const off = document.createElement('canvas');
       off.width = w;
@@ -117,9 +159,9 @@ const BinaryPortrait = ({ onNext }) => {
           const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
           if (lum < MIN_LUM) continue;
 
-          const rr = Math.min(255, r * BOOST) | 0;
-          const gg = Math.min(255, g * BOOST) | 0;
-          const bb = Math.min(255, b * BOOST) | 0;
+          const rr = lift(r);
+          const gg = lift(g);
+          const bb = lift(b);
 
           particles.push({
             tx: x,
@@ -205,7 +247,8 @@ const BinaryPortrait = ({ onNext }) => {
         const dt = Math.min(2, (t - last) / 16.67);
         last = t;
 
-        ctx.fillStyle = 'rgba(0,0,0,0.38)';
+        // fade with a soft blue-grey instead of pure black
+        ctx.fillStyle = `rgba(${BG},0.38)`;
         ctx.fillRect(0, 0, w, h);
 
         const damp = Math.pow(DAMPING, dt);
@@ -298,7 +341,7 @@ const BinaryPortrait = ({ onNext }) => {
         display: 'flex',
         flexDirection: 'column',
         alignItems: 'center',
-        backgroundColor: '#050505',
+        background: 'radial-gradient(circle at 50% 45%, #1b2a3a 0%, #0a0d14 70%)',
         color: '#fff',
         width: '100%',
         height: '100vh', // fallback
@@ -343,9 +386,10 @@ const BinaryPortrait = ({ onNext }) => {
           style={{
             padding: FRAME_PAD,
             borderRadius: 16,
-            backgroundColor: '#000',
-            border: '1px solid #333',
-            boxShadow: '0 0 30px rgba(0, 255, 204, 0.15)',
+            backgroundColor: `rgb(${BG})`,
+            border: '1px solid #3a4a5a',
+            boxShadow:
+              '0 0 60px rgba(0, 255, 204, 0.35), 0 0 120px rgba(214, 140, 255, 0.2)',
             lineHeight: 0,
           }}
         >

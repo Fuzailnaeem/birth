@@ -2,12 +2,16 @@ import React, { useRef, useEffect, useState } from 'react';
 import characterImg from './assets/character.jpg'; // imported from src/assets
 
 // ---------- Settings ----------
-// Brightness controls (tune these if the photo is still too dark / too washed out)
-const BOOST = 1.6; // overall colour multiplier
-const GAMMA = 0.6; // < 1 lifts dark areas (0.5 = brighter, 0.8 = subtler)
-const MIN_LUM = 0.015; // lower = more dark pixels are drawn
-const ONE_THRESHOLD = 0.2; // lower = more "1" characters
-const BG = '18,22,32'; // soft blue-grey background instead of pure black
+// The photo is auto-levelled first (darkest -> black, brightest -> white),
+// so these only fine-tune the result.
+const LOW_PCT = 0.01;   // darkest 1% of pixels become pure dark
+const HIGH_PCT = 0.93;  // brightest 7% of pixels become pure bright (lower = brighter)
+const GAMMA = 0.5;      // < 1 brightens mid-tones (0.4 = even brighter, 0.8 = darker)
+const BOOST = 1.0;      // extra overall brightness multiplier
+const SATURATION = 1.3; // colour richness (1 = original)
+const MIN_T = 0.035;    // pixels darker than this are NOT drawn
+const ONE_T = 0.35;     // brighter than this -> "1", else "0"
+const BG = '14,18,28';  // canvas background
 
 const SPRING = 0.05;
 const DAMPING = 0.82;
@@ -15,18 +19,18 @@ const MOUSE_RADIUS = 80;
 const MOUSE_FORCE = 2.6;
 const MOVING_COLOR = '#b8ffe6';
 
-const FRAME_PAD = 12; // padding inside the glowing frame
+const FRAME_PAD = 12;
 const MAX_CANVAS_W = 600;
 
-const lift = (v) => Math.min(255, Math.pow(v / 255, GAMMA) * 255 * BOOST) | 0;
+const clamp01 = (v) => (v < 0 ? 0 : v > 1 ? 1 : v);
 
 const BinaryPortrait = ({ onNext }) => {
   const canvasRef = useRef(null);
-  const areaRef = useRef(null); // the space available for the portrait
+  const areaRef = useRef(null);
   const [status, setStatus] = useState('loading'); // loading | drawing | done | error
-  const [area, setArea] = useState(null); // { w, h } of the available space
+  const [area, setArea] = useState(null);
 
-  // ---- Remove the default white page margin / border on mobile ----
+  // ---- Remove default page margin / white border ----
   useEffect(() => {
     const html = document.documentElement;
     const body = document.body;
@@ -43,8 +47,7 @@ const BinaryPortrait = ({ onNext }) => {
     body.style.padding = '0';
     body.style.backgroundColor = '#0a0d14';
 
-    // make sure the viewport covers the full screen (notch / safe areas)
-    let meta = document.querySelector('meta[name="viewport"]');
+    const meta = document.querySelector('meta[name="viewport"]');
     if (meta && !meta.content.includes('viewport-fit')) {
       meta.content = `${meta.content}, viewport-fit=cover`;
     }
@@ -58,7 +61,7 @@ const BinaryPortrait = ({ onNext }) => {
     };
   }, []);
 
-  // ---- Measure the available space, and re-measure on resize / rotate ----
+  // ---- Measure available space ----
   useEffect(() => {
     const el = areaRef.current;
     if (!el) return;
@@ -67,7 +70,6 @@ const BinaryPortrait = ({ onNext }) => {
     const apply = (w, h) => {
       const next = { w: Math.floor(w), h: Math.floor(h) };
       setArea((prev) => {
-        // ignore tiny changes (e.g. mobile address bar showing/hiding)
         if (prev && Math.abs(prev.w - next.w) < 24 && Math.abs(prev.h - next.h) < 60) {
           return prev;
         }
@@ -78,7 +80,6 @@ const BinaryPortrait = ({ onNext }) => {
     const ro = new ResizeObserver((entries) => {
       const { width, height } = entries[0].contentRect;
       clearTimeout(timer);
-      // first measurement is immediate, later ones are debounced
       timer = setTimeout(() => apply(width, height), area ? 250 : 0);
     });
     ro.observe(el);
@@ -106,7 +107,7 @@ const BinaryPortrait = ({ onNext }) => {
     img.onload = () => {
       if (cancelled) return;
 
-      // 1. Canvas size: fit inside the available area
+      // 1. Canvas size
       const dpr = Math.min(window.devicePixelRatio || 1, 2);
       const maxW = Math.max(120, Math.min(area.w - FRAME_PAD * 2 - 2, MAX_CANVAS_W));
       const maxH = Math.max(120, area.h - FRAME_PAD * 2 - 2);
@@ -126,7 +127,6 @@ const BinaryPortrait = ({ onNext }) => {
       canvas.style.height = `${h}px`;
       ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
 
-      // paint the background once so the first frame isn't pure black
       ctx.fillStyle = `rgb(${BG})`;
       ctx.fillRect(0, 0, w, h);
 
@@ -137,6 +137,42 @@ const BinaryPortrait = ({ onNext }) => {
       const octx = off.getContext('2d', { willReadFrequently: true });
       octx.drawImage(img, 0, 0, w, h);
       const data = octx.getImageData(0, 0, w, h).data;
+
+      // 2b. AUTO-LEVELS: find the real dark / bright range of this photo
+      const hist = new Array(256).fill(0);
+      let total = 0;
+      for (let i = 0; i < data.length; i += 4) {
+        if (data[i + 3] < 30) continue;
+        const l = Math.round(0.299 * data[i] + 0.587 * data[i + 1] + 0.114 * data[i + 2]);
+        hist[l]++;
+        total++;
+      }
+      let lo = 0;
+      let hi = 255;
+      let acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= total * LOW_PCT) {
+          lo = v;
+          break;
+        }
+      }
+      acc = 0;
+      for (let v = 0; v < 256; v++) {
+        acc += hist[v];
+        if (acc >= total * HIGH_PCT) {
+          hi = v;
+          break;
+        }
+      }
+      if (hi - lo < 30) {
+        lo = Math.max(0, lo - 15);
+        hi = Math.min(255, hi + 15);
+      }
+      const range = hi - lo;
+
+      // stretch one channel: levels -> gamma -> 0..255
+      const stretch = (v) => Math.min(255, Math.pow(clamp01((v - lo) / range), GAMMA) * 255 * BOOST);
 
       // 3. Grid
       const step = Math.max(5, Math.round(w / 85));
@@ -153,15 +189,18 @@ const BinaryPortrait = ({ onNext }) => {
           const i = (Math.floor(y) * w + Math.floor(x)) * 4;
           if (data[i + 3] < 30) continue;
 
-          const r = data[i];
-          const g = data[i + 1];
-          const b = data[i + 2];
-          const lum = (0.299 * r + 0.587 * g + 0.114 * b) / 255;
-          if (lum < MIN_LUM) continue;
+          let r = stretch(data[i]);
+          let g = stretch(data[i + 1]);
+          let b = stretch(data[i + 2]);
 
-          const rr = lift(r);
-          const gg = lift(g);
-          const bb = lift(b);
+          const t = (0.299 * r + 0.587 * g + 0.114 * b) / 255; // 0..1 after levels
+          if (t < MIN_T) continue; // dark background -> leave empty
+
+          // saturation boost
+          const gray = t * 255;
+          r = Math.max(0, Math.min(255, gray + (r - gray) * SATURATION)) | 0;
+          g = Math.max(0, Math.min(255, gray + (g - gray) * SATURATION)) | 0;
+          b = Math.max(0, Math.min(255, gray + (b - gray) * SATURATION)) | 0;
 
           particles.push({
             tx: x,
@@ -174,9 +213,9 @@ const BinaryPortrait = ({ onNext }) => {
             delay: 0,
             land: 0,
             falling: false,
-            ch: lum > ONE_THRESHOLD ? '1' : '0',
+            ch: t > ONE_T ? '1' : '0',
             shown: '0',
-            c: `rgb(${rr},${gg},${bb})`,
+            c: `rgb(${r},${g},${b})`,
           });
         }
       }
@@ -247,8 +286,10 @@ const BinaryPortrait = ({ onNext }) => {
         const dt = Math.min(2, (t - last) / 16.67);
         last = t;
 
-        // fade with a soft blue-grey instead of pure black
-        ctx.fillStyle = `rgba(${BG},0.38)`;
+        // trails while the rain falls, then a fully clean frame every time
+        // (repeated see-through fades make the letters thick, grey and blurry)
+        const fade = now > maxLand + 300 ? 1 : 0.38;
+        ctx.fillStyle = `rgba(${BG},${fade})`;
         ctx.fillRect(0, 0, w, h);
 
         const damp = Math.pow(DAMPING, dt);
@@ -288,7 +329,7 @@ const BinaryPortrait = ({ onNext }) => {
               moving = Math.abs(p.vx) + Math.abs(p.vy) > 1.1;
             }
           } else {
-            continue; // not started yet -> hidden
+            continue;
           }
 
           if (moving) {
@@ -346,7 +387,7 @@ const BinaryPortrait = ({ onNext }) => {
         width: '100%',
         height: '100vh', // fallback
         // eslint-disable-next-line no-dupe-keys
-        height: '100dvh', // accounts for mobile browser bars
+        height: '100dvh',
         padding: 'clamp(10px, 2.5vh, 20px) clamp(10px, 4vw, 24px)',
         paddingBottom: 'max(clamp(10px, 2.5vh, 20px), env(safe-area-inset-bottom))',
         boxSizing: 'border-box',
@@ -369,7 +410,6 @@ const BinaryPortrait = ({ onNext }) => {
         {statusText}
       </h2>
 
-      {/* Available space for the portrait: takes whatever is left */}
       <div
         ref={areaRef}
         style={{
